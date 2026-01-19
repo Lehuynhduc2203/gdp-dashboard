@@ -1,151 +1,153 @@
 import streamlit as st
 import pandas as pd
-import math
-from pathlib import Path
+from io import BytesIO
+import zipfile
 
-# Set the title and favicon that appear in the Browser's tab bar.
-st.set_page_config(
-    page_title='GDP dashboard',
-    page_icon=':earth_americas:', # This is an emoji shortcode. Could be a URL too.
-)
+# ================= CONFIG =================
+SUP_ID1 = "Sub_id1"
+SUP_ID2 = "Sub_id2"
+SUP_ID3 = "Sub_id3"
+SUP_ID4 = "Sub_id4"
+COMMISSION_COL = "Tổng hoa hồng đơn hàng(₫)"
 
-# -----------------------------------------------------------------------------
-# Declare some useful functions.
-
-@st.cache_data
-def get_gdp_data():
-    """Grab GDP data from a CSV file.
-
-    This uses caching to avoid having to read the file every time. If we were
-    reading from an HTTP endpoint instead of a file, it's a good idea to set
-    a maximum age to the cache with the TTL argument: @st.cache_data(ttl='1d')
-    """
-
-    # Instead of a CSV on disk, you could read from an HTTP endpoint here too.
-    DATA_FILENAME = Path(__file__).parent/'data/gdp_data.csv'
-    raw_gdp_df = pd.read_csv(DATA_FILENAME)
-
-    MIN_YEAR = 1960
-    MAX_YEAR = 2022
-
-    # The data above has columns like:
-    # - Country Name
-    # - Country Code
-    # - [Stuff I don't care about]
-    # - GDP for 1960
-    # - GDP for 1961
-    # - GDP for 1962
-    # - ...
-    # - GDP for 2022
-    #
-    # ...but I want this instead:
-    # - Country Name
-    # - Country Code
-    # - Year
-    # - GDP
-    #
-    # So let's pivot all those year-columns into two: Year and GDP
-    gdp_df = raw_gdp_df.melt(
-        ['Country Code'],
-        [str(x) for x in range(MIN_YEAR, MAX_YEAR + 1)],
-        'Year',
-        'GDP',
-    )
-
-    # Convert years from string to integers
-    gdp_df['Year'] = pd.to_numeric(gdp_df['Year'])
-
-    return gdp_df
-
-gdp_df = get_gdp_data()
-
-# -----------------------------------------------------------------------------
-# Draw the actual page
-
-# Set the title that appears at the top of the page.
-'''
-# :earth_americas: GDP dashboard
-
-Browse GDP data from the [World Bank Open Data](https://data.worldbank.org/) website. As you'll
-notice, the data only goes to 2022 right now, and datapoints for certain years are often missing.
-But it's otherwise a great (and did I mention _free_?) source of data.
-'''
-
-# Add some spacing
-''
-''
-
-min_value = gdp_df['Year'].min()
-max_value = gdp_df['Year'].max()
-
-from_year, to_year = st.slider(
-    'Which years are you interested in?',
-    min_value=min_value,
-    max_value=max_value,
-    value=[min_value, max_value])
-
-countries = gdp_df['Country Code'].unique()
-
-if not len(countries):
-    st.warning("Select at least one country")
-
-selected_countries = st.multiselect(
-    'Which countries would you like to view?',
-    countries,
-    ['DEU', 'FRA', 'GBR', 'BRA', 'MEX', 'JPN'])
-
-''
-''
-''
-
-# Filter the data
-filtered_gdp_df = gdp_df[
-    (gdp_df['Country Code'].isin(selected_countries))
-    & (gdp_df['Year'] <= to_year)
-    & (from_year <= gdp_df['Year'])
+FIXED_LIST = [
+    "tranchauduongden",
+    "rinhdealdi",
+    "sandealgiahoi"
 ]
 
-st.header('GDP over time', divider='gray')
-
-''
-
-st.line_chart(
-    filtered_gdp_df,
-    x='Year',
-    y='GDP',
-    color='Country Code',
-)
-
-''
-''
+# ================= UTIL =================
+def safe(v):
+    if v is None:
+        return "UNKNOWN"
+    s = str(v).strip()
+    return s if s else "UNKNOWN"
 
 
-first_year = gdp_df[gdp_df['Year'] == from_year]
-last_year = gdp_df[gdp_df['Year'] == to_year]
+def parse_money(v):
+    """
+    GIỐNG JAVA:
+    raw.replace("đ", "").replace(",", "").trim()
+    """
+    if v is None or pd.isna(v):
+        return 0
+    s = str(v).strip()
+    if not s:
+        return 0
 
-st.header(f'GDP in {to_year}', divider='gray')
+    s = (
+        s.replace("đ", "")
+         .replace(",", "")
+         .strip()
+    )
 
-''
+    try:
+        return float(s)
+    except:
+        return 0
 
-cols = st.columns(4)
 
-for i, country in enumerate(selected_countries):
-    col = cols[i % len(cols)]
+def df_to_csv_bytes(df):
+    buf = BytesIO()
+    df.to_csv(buf, index=False, encoding="utf-8-sig")
+    buf.seek(0)
+    return buf
 
-    with col:
-        first_gdp = first_year[first_year['Country Code'] == country]['GDP'].iat[0] / 1000000000
-        last_gdp = last_year[last_year['Country Code'] == country]['GDP'].iat[0] / 1000000000
 
-        if math.isnan(first_gdp):
-            growth = 'n/a'
-            delta_color = 'off'
-        else:
-            growth = f'{last_gdp / first_gdp:,.2f}x'
-            delta_color = 'normal'
+# ================= CORE =================
+def process_csv(file):
+    df = pd.read_csv(file)
+    df[COMMISSION_COL] = df[COMMISSION_COL].apply(parse_money)
 
-        st.metric(
-            label=f'{country} GDP',
-            value=f'{last_gdp:,.0f}B',
-            delta=growth,
-            delta_color=delta_color
+    # ===== NORMALIZE (GIỐNG JAVA .contains) =====
+    def normalize(row):
+        sup2 = safe(row.get(SUP_ID2)).lower()
+        sup3 = safe(row.get(SUP_ID4)).lower()
+
+        if sup2 != "unknown" and any(fixed.find(sup2) != -1 for fixed in FIXED_LIST):
+            sup2 = safe(row.get(SUP_ID1)).lower()
+            sup3 = safe(row.get(SUP_ID3)).lower()
+
+        return sup2, sup3
+
+    df[["sup2", "sup3"]] = df.apply(lambda r: pd.Series(normalize(r)), axis=1)
+
+    out_zip = BytesIO()
+    with zipfile.ZipFile(out_zip, "w", zipfile.ZIP_DEFLATED) as zipf:
+
+        summary_rows = []
+
+        # ===== FILE THEO TỪNG supId2 =====
+        for sup2, g in df.groupby("sup2"):
+
+            detail = (
+                g.groupby("sup3")
+                 .agg(
+                     so_don=("sup3", "count"),
+                     hoa_hong=(COMMISSION_COL, "sum")
+                 )
+                 .reset_index()
+                 .sort_values("hoa_hong", ascending=False)  # SORT GIỐNG JAVA
+            )
+
+            detail["hoa_hong"] = detail["hoa_hong"].apply(
+                lambda x: f"{x:,.0f} đ"
+            )
+
+            zipf.writestr(
+                f"{sup2}.csv",
+                df_to_csv_bytes(detail).read()
+            )
+
+            summary_rows.append([
+                sup2,
+                len(g),
+                g[COMMISSION_COL].sum()
+            ])
+
+        # ===== FILE ALL supId2 =====
+        total_df = pd.DataFrame(
+            summary_rows,
+            columns=["Sup_id2", "Tổng số đơn", "Tổng hoa hồng"]
+        ).sort_values("Tổng hoa hồng", ascending=False)
+
+        # GRAND TOTAL
+        grand_total_orders = total_df["Tổng số đơn"].sum()
+        grand_total_money = total_df["Tổng hoa hồng"].sum()
+
+        total_df["Tổng hoa hồng"] = total_df["Tổng hoa hồng"].apply(
+            lambda x: f"{x:,.0f} đ"
         )
+
+        grand_row = pd.DataFrame([[
+            "TỔNG TẤT CẢ",
+            grand_total_orders,
+            f"{grand_total_money:,.0f} đ"
+        ]], columns=total_df.columns)
+
+        total_df = pd.concat([total_df, grand_row], ignore_index=True)
+
+        zipf.writestr(
+            "TONG_HOA_HONG_ALL_SUPID2.csv",
+            df_to_csv_bytes(total_df).read()
+        )
+
+    out_zip.seek(0)
+    return out_zip
+
+
+# ================= UI =================
+st.set_page_config(page_title="Affiliate Commission Tool", layout="centered")
+st.title("📦 Xuất ZIP hoa hồng Affiliate")
+
+uploaded = st.file_uploader("Upload CSV", type="csv")
+
+if uploaded and st.button("Xuất ZIP"):
+    zip_file = process_csv(uploaded)
+
+    st.download_button(
+        label="⬇️ Tải ZIP kết quả",
+        data=zip_file,
+        file_name="hoa_hong_affiliate.zip",
+        mime="application/zip"
+    )
